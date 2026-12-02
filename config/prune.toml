@@ -1,0 +1,9 @@
+# docker-prune settings
+# Read by lib/prune.sh; unknown keys are reported and ignored.
+
+[prune]
+confirm = true
+dangling_images = true
+stopped_containers = true
+keep_volumes = false
+log_level = "info"
