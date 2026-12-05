@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# docker-prune: list and remove dangling images plus stopped containers.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+DEFAULT_CONFIG="$ROOT_DIR/config/prune.toml"
+
+# shellcheck source=../lib/prune.sh
+. "$ROOT_DIR/lib/prune.sh"
+
+CONFIG_FILE="$DEFAULT_CONFIG"
+DRY_RUN=0
+ASSUME_YES=0
+
+usage() {
+  cat <<'USAGE'
+usage: docker-prune [--config PATH] [--dry-run] [--yes]
+
+  --config PATH  read settings from PATH (default: config/prune.toml)
+  --dry-run      print the plan and exit without calling docker
+  --yes          skip the confirmation prompt
+  --help         show this message
+USAGE
+}
+
+parse_args() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --config)
+        if [ "$#" -lt 2 ]; then
+          die "--config needs a path"
+        fi
+        CONFIG_FILE="$2"
+        shift 2
+        ;;
+      --dry-run)
+        DRY_RUN=1
+        shift
+        ;;
+      --yes)
+        ASSUME_YES=1
+        shift
+        ;;
+      --help|-h)
+        usage
+        exit 0
+        ;;
+      *)
+        die "unknown option: $1"
+        ;;
+    esac
+  done
+}
+
+prune_images() {
+  local count="$1"
+  if [ "$PRUNE_IMAGES" != "true" ] || [ "$count" -eq 0 ]; then
+    return 0
+  fi
+  log info "removing $count dangling image(s)"
+  docker_cmd image prune --force
+}
+
+prune_containers() {
+  local count="$1"
+  if [ "$PRUNE_CONTAINERS" != "true" ] || [ "$count" -eq 0 ]; then
+    return 0
+  fi
+  log info "removing $count stopped container(s)"
+  docker_cmd container prune --force
+}
+
+prune_volumes() {
+  if [ "$PRUNE_VOLUMES" != "true" ]; then
+    return 0
+  fi
+  log info "removing unused volumes"
+  docker_cmd volume prune --force
+}
+
+main() {
+  parse_args "$@"
+  if [ -f "$CONFIG_FILE" ]; then
+    if ! parse_config "$CONFIG_FILE"; then
+      die "cannot parse $CONFIG_FILE"
+    fi
+  elif [ "$CONFIG_FILE" != "$DEFAULT_CONFIG" ]; then
+    die "missing config: $CONFIG_FILE"
+  fi
+
+  if ! command -v docker >/dev/null 2>&1; then
+    die "docker is not installed or not on PATH"
+  fi
+
+  local images containers
+  images="$(count_lines "$(list_dangling_images || true)")"
+  containers="$(count_lines "$(list_stopped_containers || true)")"
+
+  printf 'plan: %s dangling image(s), %s stopped container(s)\n' "$images" "$containers"
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'dry-run: no changes made\n'
+    return 0
+  fi
+
+  if [ "$images" -eq 0 ] && [ "$containers" -eq 0 ] && [ "$PRUNE_VOLUMES" != "true" ]; then
+    log info "nothing to prune"
+    return 0
+  fi
+
+  if [ "$ASSUME_YES" -eq 0 ] && [ "$PRUNE_CONFIRM" = "true" ]; then
+    if ! confirm_run; then
+      log warn "aborted"
+      return 1
+    fi
+  fi
+
+  prune_images "$images"
+  prune_containers "$containers"
+  prune_volumes
+}
+
+main "$@"
